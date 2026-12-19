@@ -7,6 +7,10 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
+      source_commit:
+        description: Private source commit SHA
+        type: string
+        default: d0879db425989cc8a7f15ec60501d9e3cf90c771
       replay_private_baseline:
         description: 'Replay the exact unsigned private baseline (requires configured environment secrets)'
         type: boolean
@@ -63,6 +67,7 @@ jobs:
       - name: Verify prerequisites
         shell: bash
         env:
+          SOURCE_COMMIT: ${{ inputs.source_commit }}
           READ_KEY: ${{ secrets.PRIVATE_BUILD_SSH_KEY }}
           RECIPIENT_CERT: ${{ secrets.BUILD_RECIPIENT_CERT_PEM }}
         run: |
@@ -74,6 +79,7 @@ jobs:
       - name: Reproduce unsigned baseline and encrypt output
         shell: bash
         env:
+          SOURCE_COMMIT: ${{ inputs.source_commit }}
           READ_KEY: ${{ secrets.PRIVATE_BUILD_SSH_KEY }}
           RECIPIENT_CERT: ${{ secrets.BUILD_RECIPIENT_CERT_PEM }}
         run: |
@@ -93,7 +99,10 @@ jobs:
             curl -fsSL https://api.github.com/meta | python3 -c "import json,sys; print(chr(10).join(chr(32).join((chr(103)+chr(105)+chr(116)+chr(104)+chr(117)+chr(98)+chr(46)+chr(99)+chr(111)+chr(109),k)) for k in json.load(sys.stdin)[chr(115)+chr(115)+chr(104)+chr(95)+chr(107)+chr(101)+chr(121)+chr(115)]))" > known_hosts
             export GIT_SSH_COMMAND="ssh -i $w/read_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$w/known_hosts"
             git clone --no-checkout git@github.com:loudply0-eng/daily-tasks-android-private-build.git source
-            git -C source checkout --detach d0879db425989cc8a7f15ec60501d9e3cf90c771
+            SOURCE_COMMIT=${SOURCE_COMMIT:?Missing source commit}
+            [[ $SOURCE_COMMIT =~ ^[0-9a-f]{40}$ ]]
+            git -C source merge-base --is-ancestor "$SOURCE_COMMIT" origin/development/build100
+            git -C source checkout --detach "$SOURCE_COMMIT"
             rm read_key
             unset GIT_SSH_COMMAND
             base64 -d source/input/build98-inputs.zip.b64 > inputs.zip
