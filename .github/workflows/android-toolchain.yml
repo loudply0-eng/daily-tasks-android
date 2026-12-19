@@ -3,6 +3,8 @@ on:
   push:
     branches: [main]
     paths: ['.github/workflows/android-toolchain.yml']
+  pull_request:
+    branches: [main]
   workflow_dispatch:
     inputs:
       replay_private_baseline:
