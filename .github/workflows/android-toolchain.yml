@@ -104,7 +104,8 @@ jobs:
             openssl x509 -in recipient.pem -noout
             openssl cms -encrypt -binary -aes-256-cbc -in baseline.apk -outform DER -out "$RUNNER_TEMP/encrypted-baseline/build98-unsigned.apk.cms" recipient.pem
             test -s "$RUNNER_TEMP/encrypted-baseline/build98-unsigned.apk.cms"
-          ) >"$w/private-build.log" 2>&1 || { echo "::error::Private replay failed; no private logs or plaintext output published."; exit 1; }
+          ) >"$w/private-build.log" 2>&1
+          # errexit remains active inside the subshell; the output stays private.
           echo ENCRYPTED_UNSIGNED_BASELINE_READY
       - name: Upload encrypted baseline only
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
