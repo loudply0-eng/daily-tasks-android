@@ -1,0 +1,115 @@
+name: Android public build infrastructure
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/android-toolchain.yml']
+  workflow_dispatch:
+    inputs:
+      replay_private_baseline:
+        description: 'Replay the exact unsigned private baseline (requires configured environment secrets)'
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: android-public-builder
+  cancel-in-progress: false
+
+jobs:
+  toolchain:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Compile and validate synthetic Android APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:?Android SDK unavailable}"
+          bt="$sdk/build-tools/36.0.0"
+          jar="$sdk/platforms/android-35/android.jar"
+          if [[ ! -x "$bt/aapt2" || ! -f "$jar" ]]; then
+            sdkmanager 'platforms;android-35' 'build-tools;36.0.0'
+          fi
+          w=$(mktemp -d)
+          trap 'rm -rf "$w"' EXIT
+          cd "$w"
+          mkdir -p classes dex res
+          cat > AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.example.builderfixture"><uses-sdk android:minSdkVersion="28" android:targetSdkVersion="35"/><application android:hasCode="true"><activity android:name=".Fixture" android:exported="false"/></application></manifest>
+          EOF
+          cat > Fixture.java <<'EOF'
+          package org.example.builderfixture;
+          public final class Fixture extends android.app.Activity {}
+          EOF
+          javac -source 8 -target 8 -bootclasspath "$jar" -d classes Fixture.java
+          "$bt/d8" --min-api 28 --lib "$jar" --output dex classes/org/example/builderfixture/Fixture.class
+          "$bt/aapt2" link -I "$jar" --manifest AndroidManifest.xml -o fixture-unaligned.apk
+          (cd dex && zip -q ../fixture-unaligned.apk classes.dex)
+          "$bt/zipalign" -f -p 4 fixture-unaligned.apk fixture.apk
+          "$bt/zipalign" -c -p 4 fixture.apk
+          "$bt/aapt2" dump badging fixture.apk | grep "^package: name='org.example.builderfixture'"
+          unzip -tq fixture.apk
+          echo ANDROID_TOOLCHAIN_FIXTURE_APK_OK
+
+  private-baseline:
+    if: github.event_name == 'workflow_dispatch' && inputs.replay_private_baseline && github.ref == 'refs/heads/main'
+    needs: toolchain
+    environment: private-build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Verify prerequisites
+        shell: bash
+        env:
+          READ_TOKEN: ${{ secrets.PRIVATE_BUILD_READ_TOKEN }}
+          RECIPIENT_CERT: ${{ secrets.BUILD_RECIPIENT_CERT_PEM }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$READ_TOKEN" || -z "$RECIPIENT_CERT" ]]; then
+            echo "::error::Private repository read credential and recipient certificate must be configured in private-build environment."
+            exit 1
+          fi
+      - name: Reproduce unsigned baseline and encrypt output
+        shell: bash
+        env:
+          READ_TOKEN: ${{ secrets.PRIVATE_BUILD_READ_TOKEN }}
+          RECIPIENT_CERT: ${{ secrets.BUILD_RECIPIENT_CERT_PEM }}
+        run: |
+          set -euo pipefail
+          umask 077
+          w=$(mktemp -d)
+          trap 'rm -rf "$w"' EXIT
+          mkdir -p "$RUNNER_TEMP/encrypted-baseline"
+          # No private source, debug log, plaintext APK or credential goes into public artifacts.
+          (
+            set -euo pipefail
+            export GIT_TERMINAL_PROMPT=0
+            cd "$w"
+            printf '%s\n' '#!/bin/sh' 'case "$1" in *Username*) printf "%s\\n" x-access-token;; *) printf "%s\\n" "$READ_TOKEN";; esac' > askpass
+            chmod 700 askpass
+            GIT_ASKPASS="$w/askpass" git clone --no-checkout https://github.com/loudply0-eng/daily-tasks-android-private-build.git source
+            git -C source checkout --detach d1d1168db49070829c3251d7bdbcf7f512658877
+            unset READ_TOKEN
+            rm askpass
+            base64 -d source/input/build98-inputs.zip.b64 > inputs.zip
+            printf '%s  %s\n' aebc4ba8ff3ef51c94c27af14b441719f63aca5afee05665ec206ffa81b86101 inputs.zip | sha256sum --status -c -
+            unzip -q inputs.zip -d recovered
+            sdkmanager 'platforms;android-35' 'build-tools;36.0.0'
+            export JAVA_HOME="${JAVA_HOME_21_X64:?JDK 21 required}"
+            export PATH="$JAVA_HOME/bin:$PATH"
+            curl --fail --silent --show-error --location https://github.com/skylot/jadx/releases/download/v1.5.7/jadx-1.5.7.zip -o jadx.zip
+            unzip -j jadx.zip 'lib/jadx-1.5.7-all.jar' -d .
+            bash recovered/recipe/replay-build98.sh recovered/input/Base97-Unsigned.apk "$ANDROID_HOME/platforms/android-35/android.jar" "$ANDROID_HOME/build-tools/36.0.0" jadx-1.5.7-all.jar baseline.apk
+            printf '%s\n' "$RECIPIENT_CERT" > recipient.pem
+            openssl x509 -in recipient.pem -noout
+            openssl cms -encrypt -binary -aes-256-cbc -in baseline.apk -outform DER -out "$RUNNER_TEMP/encrypted-baseline/build98-unsigned.apk.cms" recipient.pem
+            test -s "$RUNNER_TEMP/encrypted-baseline/build98-unsigned.apk.cms"
+          ) >"$w/private-build.log" 2>&1 || { echo "::error::Private replay failed; no private logs or plaintext output published."; exit 1; }
+          echo ENCRYPTED_UNSIGNED_BASELINE_READY
+      - name: Upload encrypted baseline only
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: encrypted-unsigned-baseline
+          path: ${{ runner.temp }}/encrypted-baseline/build98-unsigned.apk.cms
+          if-no-files-found: error
+          retention-days: 1
