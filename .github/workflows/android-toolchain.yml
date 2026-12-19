@@ -91,7 +91,7 @@ jobs:
             curl -fsSL https://api.github.com/meta | python3 -c "import json,sys; print(chr(10).join(chr(32).join((chr(103)+chr(105)+chr(116)+chr(104)+chr(117)+chr(98)+chr(46)+chr(99)+chr(111)+chr(109),k)) for k in json.load(sys.stdin)[chr(115)+chr(115)+chr(104)+chr(95)+chr(107)+chr(101)+chr(121)+chr(115)]))" > known_hosts
             export GIT_SSH_COMMAND="ssh -i $w/read_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$w/known_hosts"
             git clone --no-checkout git@github.com:loudply0-eng/daily-tasks-android-private-build.git source
-            git -C source checkout --detach d1d1168db49070829c3251d7bdbcf7f512658877
+            git -C source checkout --detach d0879db425989cc8a7f15ec60501d9e3cf90c771
             rm read_key
             unset GIT_SSH_COMMAND
             base64 -d source/input/build98-inputs.zip.b64 > inputs.zip
@@ -107,17 +107,25 @@ jobs:
             BT=$(dirname "$(find sdk -type f -name aapt2)")
             J=$(find jadx -type f -name jadx-1.5.7-all.jar)
             bash source/ci/run-private-replay.sh "$ANDROID_HOME/platforms/android-35/android.jar" "$BT" "$J" "$w/baseline.apk"
+            bash source/recovery/sheet/verify-source.sh inputs.zip
+            (cd source/recovery/build100 && sha256sum -c SHA256SUMS)
+            PYTHONPATH=source/recovery/build100 python3 -c "import zipfile; from pathlib import Path; from manifest100 import bump_manifest; a=zipfile.ZipFile('baseline.apk'); p=Path('source/recovery/build100'); b=zipfile.ZipFile('candidate.apk','x'); changes={'AndroidManifest.xml':bump_manifest(a.read('AndroidManifest.xml')), **{'assets/sheet-review/'+n:(p/n).read_bytes() for n in ('app.js','core.js')}}; assert set(changes)<=set(a.namelist()); [b.writestr(i,changes.get(i.filename,a.read(i))) for i in a.infolist()]; b.close(); a.close()"
+            "$BT/zipalign" -f -p 4 candidate.apk build100.apk
+            "$BT/zipalign" -c -p 4 build100.apk
+            unzip -tq build100.apk
+            "$BT/aapt2" dump badging build100.apk | grep "versionCode='100' versionName='1.0.82'"
+            sha256sum build100.apk > build100.sha256
             printf '%s\n' "$RECIPIENT_CERT" > recipient.pem
             openssl x509 -in recipient.pem -noout
-            openssl cms -encrypt -binary -aes-256-cbc -in baseline.apk -outform DER -out "$RUNNER_TEMP/encrypted-baseline/build98-unsigned.apk.cms" recipient.pem
-            test -s "$RUNNER_TEMP/encrypted-baseline/build98-unsigned.apk.cms"
+            openssl cms -encrypt -binary -aes-256-cbc -in build100.apk -outform DER -out "$RUNNER_TEMP/encrypted-baseline/build100-sheet-qa.apk.cms" recipient.pem
+            test -s "$RUNNER_TEMP/encrypted-baseline/build100-sheet-qa.apk.cms"
           ) >"$w/private-build.log" 2>&1
           # errexit remains active inside the subshell; the output stays private.
           echo ENCRYPTED_UNSIGNED_BASELINE_READY
       - name: Upload encrypted baseline only
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: encrypted-unsigned-baseline
-          path: ${{ runner.temp }}/encrypted-baseline/build98-unsigned.apk.cms
+          name: encrypted-build100-sheet-qa
+          path: ${{ runner.temp }}/encrypted-baseline/build100-sheet-qa.apk.cms
           if-no-files-found: error
           retention-days: 1
