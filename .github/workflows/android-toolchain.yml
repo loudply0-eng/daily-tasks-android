@@ -10,7 +10,15 @@ on:
       source_commit:
         description: Private source commit SHA
         type: string
-        default: d0879db425989cc8a7f15ec60501d9e3cf90c771
+        default: ae7128df1dfe30949f35e80a27cd44ef88f8c325
+      build_number:
+        description: Android version code
+        type: string
+        default: '100'
+      version_name:
+        description: Android version name
+        type: string
+        default: '1.0.82'
       replay_private_baseline:
         description: 'Replay the exact unsigned private baseline (requires configured environment secrets)'
         type: boolean
@@ -67,6 +75,8 @@ jobs:
       - name: Verify prerequisites
         shell: bash
         env:
+          BUILD_NUMBER: ${{ inputs.build_number }}
+          VERSION_NAME: ${{ inputs.version_name }}
           SOURCE_COMMIT: ${{ inputs.source_commit }}
           READ_KEY: ${{ secrets.PRIVATE_BUILD_SSH_KEY }}
           RECIPIENT_CERT: ${{ secrets.BUILD_RECIPIENT_CERT_PEM }}
@@ -79,6 +89,8 @@ jobs:
       - name: Reproduce unsigned baseline and encrypt output
         shell: bash
         env:
+          BUILD_NUMBER: ${{ inputs.build_number }}
+          VERSION_NAME: ${{ inputs.version_name }}
           SOURCE_COMMIT: ${{ inputs.source_commit }}
           READ_KEY: ${{ secrets.PRIVATE_BUILD_SSH_KEY }}
           RECIPIENT_CERT: ${{ secrets.BUILD_RECIPIENT_CERT_PEM }}
@@ -120,23 +132,25 @@ jobs:
             bash source/ci/run-private-replay.sh "$ANDROID_HOME/platforms/android-35/android.jar" "$BT" "$J" "$w/baseline.apk"
             bash source/recovery/sheet/verify-source.sh inputs.zip
             (cd source/recovery/build100 && sha256sum -c SHA256SUMS)
-            PYTHONPATH=source/recovery/build100 python3 -c "import zipfile; from pathlib import Path; from manifest100 import bump_manifest; a=zipfile.ZipFile('baseline.apk'); p=Path('source/recovery/build100'); b=zipfile.ZipFile('candidate.apk','x'); changes={'AndroidManifest.xml':bump_manifest(a.read('AndroidManifest.xml')), **{'assets/sheet-review/'+n:(p/n).read_bytes() for n in ('app.js','core.js')}}; assert set(changes)<=set(a.namelist()); [b.writestr(i,changes.get(i.filename,a.read(i))) for i in a.infolist()]; b.close(); a.close()"
-            "$BT/zipalign" -f -p 4 candidate.apk build100.apk
-            "$BT/zipalign" -c -p 4 build100.apk
-            unzip -tq build100.apk
-            "$BT/aapt2" dump badging build100.apk | grep "versionCode='100' versionName='1.0.82'"
-            sha256sum build100.apk > build100.sha256
+            [[ $BUILD_NUMBER =~ ^[1-9][0-9]{0,9}$ ]]
+            [[ $VERSION_NAME =~ ^[0-9][.][0-9][.][0-9]{2}$ ]]
+            python3 source/recovery/generalized/build.py baseline.apk candidate.apk "$BUILD_NUMBER" "$VERSION_NAME"
+            "$BT/zipalign" -f -p 4 candidate.apk candidate-aligned.apk
+            "$BT/zipalign" -c -p 4 candidate-aligned.apk
+            unzip -tq candidate-aligned.apk
+            "$BT/aapt2" dump badging candidate-aligned.apk | grep "versionCode='$BUILD_NUMBER' versionName='$VERSION_NAME'"
+            sha256sum candidate-aligned.apk > build100.sha256
             printf '%s\n' "$RECIPIENT_CERT" > recipient.pem
             openssl x509 -in recipient.pem -noout
-            openssl cms -encrypt -binary -aes-256-cbc -in build100.apk -outform DER -out "$RUNNER_TEMP/encrypted-baseline/build100-sheet-qa.apk.cms" recipient.pem
-            test -s "$RUNNER_TEMP/encrypted-baseline/build100-sheet-qa.apk.cms"
+            openssl cms -encrypt -binary -aes-256-cbc -in candidate-aligned.apk -outform DER -out "$RUNNER_TEMP/encrypted-baseline/build${{ inputs.build_number }}-sheet-qa.apk.cms" recipient.pem
+            test -s "$RUNNER_TEMP/encrypted-baseline/build${{ inputs.build_number }}-sheet-qa.apk.cms"
           ) >"$w/private-build.log" 2>&1
           # errexit remains active inside the subshell; the output stays private.
           echo ENCRYPTED_UNSIGNED_BASELINE_READY
       - name: Upload encrypted baseline only
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: encrypted-build100-sheet-qa
-          path: ${{ runner.temp }}/encrypted-baseline/build100-sheet-qa.apk.cms
+          name: encrypted-build${{ inputs.build_number }}-sheet-qa
+          path: ${{ runner.temp }}/encrypted-baseline/build${{ inputs.build_number }}-sheet-qa.apk.cms
           if-no-files-found: error
           retention-days: 1
