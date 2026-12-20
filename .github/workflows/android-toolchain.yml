@@ -142,8 +142,8 @@ jobs:
             sha256sum candidate-aligned.apk > build100.sha256
             printf '%s\n' "$RECIPIENT_CERT" > recipient.pem
             openssl x509 -in recipient.pem -noout
-            openssl cms -encrypt -binary -aes-256-cbc -in candidate-aligned.apk -outform DER -out "$RUNNER_TEMP/encrypted-baseline/build${{ inputs.build_number }}-sheet-qa.apk.cms" recipient.pem
-            test -s "$RUNNER_TEMP/encrypted-baseline/build${{ inputs.build_number }}-sheet-qa.apk.cms"
+            openssl cms -encrypt -binary -aes-256-cbc -in candidate-aligned.apk -outform DER -out "$RUNNER_TEMP/encrypted-baseline/build${BUILD_NUMBER}-sheet-qa.apk.cms" recipient.pem
+            test -s "$RUNNER_TEMP/encrypted-baseline/build${BUILD_NUMBER}-sheet-qa.apk.cms"
           ) >"$w/private-build.log" 2>&1
           # errexit remains active inside the subshell; the output stays private.
           echo ENCRYPTED_UNSIGNED_BASELINE_READY
