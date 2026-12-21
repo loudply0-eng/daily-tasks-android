@@ -140,7 +140,13 @@ jobs:
             export ANDROID_JAR="$ANDROID_HOME/platforms/android-34/android.jar"
             export D8_JAR="$ANDROID_HOME/build-tools/34.0.0/lib/d8.jar"
             export SMALI_JAR="$(realpath "$J")"
-            (cd source && python3 recovery/generalized/build.py "$w/baseline.apk" "$w/candidate.apk" "$BUILD_NUMBER" "$VERSION_NAME")
+            # Capture only the generalized build output, after the read key is removed.
+            (cd source && python3 recovery/generalized/build.py "$w/baseline.apk" "$w/candidate.apk" "$BUILD_NUMBER" "$VERSION_NAME") >"$w/generalized.log" 2>&1 || {
+              rc=$?
+              printf '%s\n' "$RECIPIENT_CERT" > "$w/diagnostic-recipient.pem"
+              openssl cms -encrypt -binary -aes-256-cbc -in "$w/generalized.log" -outform DER -out "$RUNNER_TEMP/encrypted-baseline/generalized-error.cms" "$w/diagnostic-recipient.pem"
+              exit "$rc"
+            }
             "$BT/zipalign" -f -p 4 candidate.apk candidate-aligned.apk
             "$BT/zipalign" -c -p 4 candidate-aligned.apk
             unzip -tq candidate-aligned.apk
@@ -159,4 +165,12 @@ jobs:
           name: encrypted-build${{ inputs.build_number }}-sheet-qa
           path: ${{ runner.temp }}/encrypted-baseline/build${{ inputs.build_number }}-sheet-qa.apk.cms
           if-no-files-found: error
+          retention-days: 1
+      - name: Upload encrypted generalized failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: encrypted-generalized-error
+          path: ${{ runner.temp }}/encrypted-baseline/generalized-error.cms
+          if-no-files-found: ignore
           retention-days: 1
