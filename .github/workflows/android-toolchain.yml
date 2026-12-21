@@ -150,7 +150,7 @@ jobs:
             openssl x509 -in recipient.pem -noout
             openssl cms -encrypt -binary -aes-256-cbc -in candidate-aligned.apk -outform DER -out "$RUNNER_TEMP/encrypted-baseline/build${BUILD_NUMBER}-sheet-qa.apk.cms" recipient.pem
             test -s "$RUNNER_TEMP/encrypted-baseline/build${BUILD_NUMBER}-sheet-qa.apk.cms"
-          ) >"$w/private-build.log" 2>&1 3>&1
+          ) >"$w/private-build.log" 2>&1
           # errexit remains active inside the subshell; the output stays private.
           echo ENCRYPTED_UNSIGNED_BASELINE_READY
       - name: Upload encrypted baseline only
