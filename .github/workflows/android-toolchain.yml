@@ -101,8 +101,10 @@ jobs:
           trap 'rm -rf "$w"' EXIT
           mkdir -p "$RUNNER_TEMP/encrypted-baseline"
           # No private source, debug log, plaintext APK or credential goes into public artifacts.
+          exec 3>&1
           (
-            set -euo pipefail
+            set -Eeuo pipefail
+            trap 'rc=$?; printf "PRIVATE_BUILD_FAILURE line=%s code=%s\n" "$LINENO" "$rc" >&3; exit "$rc"' ERR
             export GIT_TERMINAL_PROMPT=0
             cd "$w"
             printf "%s\n" "$READ_KEY" > read_key
