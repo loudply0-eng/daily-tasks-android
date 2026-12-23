@@ -1,0 +1,74 @@
+name: Daily Tasks release metadata authority
+on:
+  push:
+    branches: [main]
+    paths: [release-authority/approved.json]
+permissions:
+  contents: read
+concurrency:
+  group: daily-release-metadata-authority
+  cancel-in-progress: false
+jobs:
+  validate-release-request:
+    if: github.repository == 'loudply0-eng/daily-tasks-android' && github.repository_id == '1500905815' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.ref_protected == true && github.run_attempt == 1 && !github.event.forced && !github.event.deleted
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Checkout public metadata only
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+          sparse-checkout: release-authority/approved.json
+          sparse-checkout-cone-mode: false
+      - name: Validate metadata only
+        shell: bash
+        env:
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$BEFORE" =~ ^[0-9a-f]{40}$ && "$AFTER" =~ ^[0-9a-f]{40}$ && "$BEFORE" != 0000000000000000000000000000000000000000 ]]
+          test "$(git rev-parse HEAD)" = "$AFTER"
+          git merge-base --is-ancestor "$BEFORE" "$AFTER"
+          test "$(git diff --name-only "$BEFORE" "$AFTER")" = release-authority/approved.json
+          test -f release-authority/approved.json
+          test ! -L release-authority/approved.json
+          python3 - <<'PY'
+          import json, os, re, pathlib
+          def need(v):
+              if not v: raise ValueError("invalid public approval metadata")
+          def pairs(values):
+              result={}
+              for k,v in values:
+                  need(k not in result)
+                  result[k]=v
+              return result
+          raw=pathlib.Path('release-authority/approved.json').read_bytes()
+          need(0<len(raw)<=2048)
+          q=json.loads(raw.decode('ascii'),object_pairs_hook=pairs)
+          fields={'schema','build','version','apk_sha256','apk_bytes','private_request_sha256','qa_checks','qa_status'}
+          need(type(q) is dict and set(q)==fields)
+          need(raw==json.dumps(q,sort_keys=True,separators=(',',':'),ensure_ascii=True,allow_nan=False).encode('ascii')+b'\n')
+          need(q['schema']=='daily-release-approval-v1')
+          need(type(q['build']) is int and 100<=q['build']<=2100000000)
+          need(type(q['version']) is str and re.fullmatch(r'(?:0|[1-9][0-9]{0,4})[.](?:0|[1-9][0-9]{0,4})[.](?:0|[1-9][0-9]{0,4})',q['version']))
+          for k in ('apk_sha256','private_request_sha256'):
+              need(type(q[k]) is str and re.fullmatch(r'[a-f0-9]{64}',q[k]))
+          need(type(q['apk_bytes']) is int and 0<q['apk_bytes']<=32*1024*1024)
+          need(type(q['qa_checks']) is int and 100<=q['qa_checks']<=100000 and q['qa_status']=='PASS_DEVICE_TESTS_ONLY')
+          w=pathlib.Path(os.environ['RUNNER_TEMP'])/'daily-authority'
+          w.mkdir(mode=0o700,exist_ok=False)
+          (w/'release-approval.json').write_bytes(raw)
+          print("METADATA_ONLY_VALIDATED",q['build'],q['version'])
+          PY
+      - name: Upload only the public approval metadata
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # official v4.6.2
+        with:
+          name: daily-release-approval-v1
+          path: ${{ runner.temp }}/daily-authority/release-approval.json
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: false
